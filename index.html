@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>YUSIF — Portfolio Dashboard</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<style>
+  html,body{margin:0;padding:0;background:#070B14;}
+  #root{min-height:100vh;}
+  body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;}
+  *{box-sizing:border-box;}
+  ::-webkit-scrollbar{height:8px;width:8px;}
+  ::-webkit-scrollbar-thumb{background:rgba(115,153,198,0.3);border-radius:8px;}
+  #boot{color:#8A97AD;font-size:13px;padding:24px;text-align:center;}
+</style></head>
+<body>
+<div id="root"><div id="boot">Loading YUSIF dashboard…</div></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useMemo, useRef, useEffect } = React;
+
+/* ============================================================================
+   YUSIF — York University Student Investment Fund · Portfolio Dashboard
+   REAL returns: each position's return = current price / entry (cost) price - 1,
+   in local currency. Portfolio return = value-weighted. No simulation.
+   - Holdings/units reconcile to the Dec-31 Investments Tracker + W'26 Trade Order.
+   - ENTRY prices are the trade-log purchase prices (editable in the table).
+   - CURRENT prices: live snapshot (FMP + market quotes); editable, and
+     refreshable with a free Alpha Vantage key.
+   ========================================================================== */
+
+const C = { navy:"rgb(32,57,109)", steel:"rgb(114,138,170)", sky:"rgb(115,153,198)",
+            iris:"rgb(124,126,167)", teal:"rgb(54,94,116)", cyan:"rgb(147,187,197)" };
+const TEAM_COLOR = { TMT:C.sky, FIG:C.cyan, Industrials:C.iris, Consumers:C.steel, Healthcare:C.teal, Generalist:C.navy };
+const TEAMS = ["TMT","FIG","Industrials","Consumers","Healthcare","Generalist"];
+const TODAY = new Date();
+
+/* holdings: units reconciled (post W'26 rebalance).
+   cost = trade-log entry price (local ccy).  price = current (local ccy). */
+const SEED = [
+  // Canadian book (CAD, TSX)
+  { ticker:"SRU.UN", name:"SmartCentres REIT",            team:"Generalist", country:"Canada", currency:"CAD", units:665, cost:24.92,   price:30.21,   live:true },
+  { ticker:"ENB",    name:"Enbridge Inc.",                team:"Generalist", country:"Canada", currency:"CAD", units:324, cost:65.58,   price:65.58,   live:true, flag:"current price pending live data" },
+  { ticker:"QSR",    name:"Restaurant Brands Intl.",      team:"Consumers",  country:"Canada", currency:"CAD", units:170, cost:87.39,   price:104.91,  live:true },
+  { ticker:"CP",     name:"Canadian Pacific Kansas City", team:"Industrials",country:"Canada", currency:"CAD", units:145, cost:101.33,  price:126.08,  live:true },
+  { ticker:"CSU",    name:"Constellation Software",       team:"TMT",        country:"Canada", currency:"CAD", units:6,   cost:3335.29, price:2924.00, live:true },
+  { ticker:"TD",     name:"TD Bank Group",                team:"FIG",        country:"Canada", currency:"CAD", units:59,  cost:137.50,  price:164.01,  live:true },
+  // US book (USD)
+  { ticker:"WM",     name:"Waste Management",             team:"Industrials",country:"USA",    currency:"USD", units:102, cost:226.15,  price:220.50,  live:true },
+  { ticker:"AMZN",   name:"Amazon.com",                   team:"TMT",        country:"USA",    currency:"USD", units:80,  cost:192.90,  price:238.55,  live:true },
+  { ticker:"MSFT",   name:"Microsoft",                    team:"TMT",        country:"USA",    currency:"USD", units:50,  cost:383.22,  price:390.74,  live:true },
+  { ticker:"SCHW",   name:"Charles Schwab",               team:"FIG",        country:"USA",    currency:"USD", units:68,  cost:79.20,   price:91.10,   live:true },
+  { ticker:"TMO",    name:"Thermo Fisher Scientific",     team:"Healthcare", country:"USA",    currency:"USD", units:22,  cost:541.06,  price:469.34,  live:true },
+  { ticker:"ULTA",   name:"Ulta Beauty",                  team:"Consumers",  country:"USA",    currency:"USD", units:12,  cost:395.44,  price:507.22,  live:true },
+  { ticker:"SLM",    name:"SLM Corp (Sallie Mae)",        team:"FIG",        country:"USA",    currency:"USD", units:308, cost:26.67,   price:22.06,   live:true },
+  { ticker:"CARR",   name:"Carrier Global",               team:"Industrials",country:"USA",    currency:"USD", units:250, cost:53.23,   price:69.91,   live:true },
+  { ticker:"PGR",    name:"Progressive Corp",             team:"FIG",        country:"USA",    currency:"USD", units:63,  cost:212.47,  price:198.05,  live:true },
+  { ticker:"OTIS",   name:"Otis Worldwide",               team:"Industrials",country:"USA",    currency:"USD", units:83,  cost:80.45,   price:70.13,   live:true },
+  { ticker:"V",      name:"Visa Inc.",                    team:"FIG",        country:"USA",    currency:"USD", units:22,  cost:306.00,  price:322.39,  live:true },
+  { ticker:"HD",     name:"Home Depot",                   team:"Consumers",  country:"USA",    currency:"USD", units:20,  cost:334.57,  price:328.39,  live:true },
+  { ticker:"ABT",    name:"Abbott Laboratories",          team:"Healthcare", country:"USA",    currency:"USD", units:64,  cost:104.57,  price:88.18,   live:true },
+];
+const FX_NOW = 1.3986;          // USD/CAD
+const INITIAL_CASH = 73860;     // CAD (post-rebalance estimate — confirm vs statement)
+
+const fmtCAD=(v,dp=0)=>"$"+(v||0).toLocaleString("en-CA",{minimumFractionDigits:dp,maximumFractionDigits:dp});
+const fmtPct=(v,dp=1)=>(v>=0?"+":"")+(100*v).toFixed(dp)+"%";
+const fmtNum=(v,dp=2)=>(v||0).toLocaleString("en-CA",{minimumFractionDigits:dp,maximumFractionDigits:dp});
+
+/* ============================== engine (real) =========================== */
+function compute(holdings, cash, fx){
+  const rows = holdings.map(h=>{
+    const fxm = h.currency==="USD" ? fx : 1;
+    const mv   = h.units*h.price*fxm;   // current market value, CAD
+    const cost = h.units*h.cost*fxm;    // cost basis at current fx (so return is a pure price return)
+    const ret  = h.cost>0 ? h.price/h.cost - 1 : 0;   // local price return since entry
+    const pl   = mv - cost;             // unrealized P/L (CAD, price only)
+    return { ...h, mv, costCAD:cost, ret, pl };
+  });
+  const investedMV   = rows.reduce((s,r)=>s+r.mv,0);
+  const investedCost = rows.reduce((s,r)=>s+r.costCAD,0);
+  rows.forEach(r=>{ r.weight = investedMV>0? r.mv/investedMV : 0; r.contrib = investedCost>0? r.pl/investedCost : 0; });
+  const byVal = [...rows].sort((a,b)=>b.mv-a.mv);
+  const byRet = [...rows].sort((a,b)=>b.ret-a.ret);
+  const teamRows = TEAMS.map(t=>{
+    const mem = rows.filter(r=>r.team===t);
+    const mv = mem.reduce((s,r)=>s+r.mv,0);
+    const cost = mem.reduce((s,r)=>s+r.costCAD,0);
+    return { team:t, value:mv, weight:investedMV>0?mv/investedMV:0, ret: cost>0? mv/cost-1 : 0, n:mem.length };
+  }).filter(t=>t.value>0).sort((a,b)=>b.value-a.value);
+  const ranked = [...rows].filter(r=>Math.abs(r.contrib)>1e-9).sort((a,b)=>b.contrib-a.contrib);
+  return {
+    rows: byVal, byRet, teamRows,
+    investedMV, investedCost, totalRet: investedCost>0? investedMV/investedCost-1 : 0,
+    totalPL: investedMV-investedCost, aum: investedMV+cash, cash, cashPct: (investedMV+cash)>0? cash/(investedMV+cash):0,
+    donut: teamRows.map(t=>({name:t.team,value:t.value})),
+    contributors: ranked.slice(0,3), detractors: ranked.slice(-3).reverse(),
+  };
+}
+
+/* ------------------------------ Alpha Vantage --------------------------- */
+const AV_BASE="https://www.alphavantage.co/query";
+const DUAL_US = { ENB:"ENB", TD:"TD", QSR:"QSR", CP:"CP" };
+const TRT = { CSU:"CSU.TRT", "SRU.UN":"SRU-UN.TRT" };
+function avPlan(h){
+  if(h.currency==="USD") return { sym:h.ticker, conv:"none" };
+  if(DUAL_US[h.ticker]) return { sym:DUAL_US[h.ticker], conv:"usd2cad" };
+  if(TRT[h.ticker])    return { sym:TRT[h.ticker], conv:"none" };
+  return null;
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function avQuote(sym,key){
+  const r=await fetch(`${AV_BASE}?function=GLOBAL_QUOTE&symbol=${encodeURIComponent(sym)}&apikey=${encodeURIComponent(key)}`);
+  const j=await r.json(); if(j.Note||j.Information) throw new Error("limit");
+  const p=parseFloat(j["Global Quote"]&&j["Global Quote"]["05. price"]); if(!(p>0)) throw new Error("nodata"); return p;
+}
+async function avFx(key){
+  const r=await fetch(`${AV_BASE}?function=CURRENCY_EXCHANGE_RATE&from_currency=USD&to_currency=CAD&apikey=${encodeURIComponent(key)}`);
+  const j=await r.json(); if(j.Note||j.Information) throw new Error("limit");
+  const o=j["Realtime Currency Exchange Rate"]; const p=parseFloat(o&&o["5. Exchange Rate"]); if(!(p>0)) throw new Error("nodata"); return p;
+}
+
+/* ------------------------------- icons ---------------------------------- */
+function Svg({s=16,children}){ return <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{display:"block"}}>{children}</svg>; }
+const Ico = {
+  up:p=><Svg {...p}><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></Svg>,
+  down:p=><Svg {...p}><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></Svg>,
+  moon:p=><Svg {...p}><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></Svg>,
+  sun:p=><Svg {...p}><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></Svg>,
+  plus:p=><Svg {...p}><path d="M12 5v14M5 12h14"/></Svg>,
+  x:p=><Svg {...p}><path d="M18 6 6 18M6 6l12 12"/></Svg>,
+  wallet:p=><Svg {...p}><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h3v-4z"/></Svg>,
+  target:p=><Svg {...p}><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></Svg>,
+  layers:p=><Svg {...p}><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></Svg>,
+  coins:p=><Svg {...p}><circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18"/><path d="M7 6h1v4"/><path d="m16.71 13.88.7.71-2.82 2.82"/></Svg>,
+  trash:p=><Svg {...p}><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></Svg>,
+  upRight:p=><Svg {...p}><path d="M7 17 17 7"/><path d="M7 7h10v10"/></Svg>,
+  downRight:p=><Svg {...p}><path d="M7 7l10 10"/><path d="M17 7v10H7"/></Svg>,
+  refresh:p=><Svg {...p}><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></Svg>,
+  flag:p=><Svg {...p}><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></Svg>,
+};
+
+/* ------------------------------- theme ---------------------------------- */
+function useTheme(dark){
+  return dark ? {
+    page:"#070B14", panel:"#0E1422", panel2:"#0B111E", border:"rgba(115,153,198,0.16)",
+    text:"#E8EEF7", sub:"#8A97AD", faint:"#5C6679", grid:"rgba(255,255,255,0.06)",
+    pos:"#3FD9A0", neg:"#E2696B", glow:true,
+  } : {
+    page:"#F4F6FB", panel:"#FFFFFF", panel2:"#FAFBFE", border:"rgba(32,57,109,0.12)",
+    text:"#0F1728", sub:"#5B6678", faint:"#9AA4B5", grid:"rgba(16,23,40,0.08)",
+    pos:"#0E9F6E", neg:"#D24747", glow:false,
+  };
+}
+const tGlow=(c,on)=> on?{textShadow:`0 0 18px ${c}66, 0 0 4px ${c}55`}:undefined;
+const bGlow=(c,on)=> on?{boxShadow:`0 0 22px ${c}33, inset 0 0 0 1px ${c}44`}:undefined;
+function useWidth(){
+  const ref=useRef(null); const [w,setW]=useState(720);
+  useEffect(()=>{ const m=()=>{ if(ref.current) setW(ref.current.clientWidth||720); }; m();
+    window.addEventListener("resize",m); let ro;
+    if(typeof ResizeObserver!=="undefined"){ ro=new ResizeObserver(m); if(ref.current) ro.observe(ref.current); }
+    return ()=>{ window.removeEventListener("resize",m); if(ro) ro.disconnect(); }; },[]);
+  return [ref,w];
+}
+
+/* ------------------------------ primitives ------------------------------ */
+function Panel({children,th,className="",active=false,pad=true}){
+  return <div className={`rounded-2xl ${pad?"p-4":""} ${className}`} style={{background:th.panel,border:`1px solid ${active?C.sky:th.border}`,...(active?bGlow(C.sky,th.glow):{})}}>{children}</div>;
+}
+function Kpi({th,icon,label,value,sub,pos,colorBySign,big,accent}){
+  const col=colorBySign?(pos?th.pos:th.neg):th.text;
+  return (
+    <div className="rounded-2xl p-4" style={{background:th.panel,border:`1px solid ${th.border}`}}>
+      <div className="flex items-center gap-1.5 text-xs mb-2" style={{color:th.sub}}><span style={{color:accent}}>{icon}</span>{label}</div>
+      <div className={`${big?"text-2xl":"text-xl"} font-bold tabular-nums`} style={{color:col,...tGlow(colorBySign?col:accent,th.glow)}}>{value}</div>
+      {sub && <div className="text-xs mt-0.5" style={{color:th.faint}}>{sub}</div>}
+    </div>
+  );
+}
+function Th({children,left}){ return <th className={`px-2 py-2 ${left?"text-left pl-4":"text-right"} font-medium whitespace-nowrap`}>{children}</th>; }
+function Tag({children,color}){ return <span className="text-xs px-2 py-0.5 rounded-md font-medium whitespace-nowrap" style={{color,background:`${color}1f`,border:`1px solid ${color}40`}}>{children}</span>; }
+function NumEdit({val,ccy,th,onSet,faint}){
+  const [edit,setEdit]=useState(false); const [v,setV]=useState(String(val));
+  if(edit) return <input autoFocus value={v} onChange={e=>setV(e.target.value)} onBlur={()=>{onSet(v);setEdit(false);}}
+    onKeyDown={e=>{if(e.key==="Enter"){onSet(v);setEdit(false);}}} className="w-20 text-right rounded px-1 py-0.5 tabular-nums"
+    style={{background:th.panel2,border:`1px solid ${C.sky}`,color:th.text}}/>;
+  return <button onClick={()=>{setV(String(val));setEdit(true);}} className="tabular-nums hover:underline" style={{color:faint?th.faint:th.sub}}>
+    {ccy==="USD"?"$":"C$"}{fmtNum(val,2)}</button>;
+}
+
+/* --------------------------- returns bar chart -------------------------- */
+function ReturnsBar({rows,th}){
+  const [ref,W]=useWidth();
+  const data=[...rows].sort((a,b)=>b.ret-a.ret);
+  const rowH=22, padT=6, padB=6, labelW=52, valW=52;
+  const H=padT+padB+data.length*rowH;
+  const iw=Math.max(40, W-labelW-valW-16);
+  const mx=Math.max(0.01, ...data.map(d=>Math.abs(d.ret)));
+  const x0=labelW+8+iw/2;                 // zero baseline (centered)
+  const half=iw/2;
+  return (
+    <div ref={ref} style={{width:"100%"}}>
+      <svg width={W} height={H} style={{display:"block",maxWidth:"100%"}}>
+        <line x1={x0} y1={padT} x2={x0} y2={H-padB} stroke={th.grid} strokeWidth="1"/>
+        {data.map((d,i)=>{
+          const y=padT+i*rowH; const cy=y+rowH/2;
+          const w=(Math.abs(d.ret)/mx)*half; const pos=d.ret>=0;
+          const col=pos?th.pos:th.neg;
+          return (
+            <g key={d.ticker}>
+              <text x={labelW+2} y={cy+3.5} textAnchor="end" fontSize="11" fontWeight="600" fill={th.text}>{d.ticker}</text>
+              <rect x={pos?x0:x0-w} y={y+4} width={Math.max(1,w)} height={rowH-8} rx="2" fill={col} opacity="0.92"/>
+              <text x={pos?x0+w+5:x0-w-5} y={cy+3.5} textAnchor={pos?"start":"end"} fontSize="10.5" fontWeight="600" fill={col} className="tabular-nums">{fmtPct(d.ret)}</text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+/* ----------------------- cumulative attribution line -------------------- */
+function CumContribLine({rows,total,th}){
+  const [ref,W]=useWidth();
+  const data=[...rows].sort((a,b)=>b.contrib-a.contrib);
+  const H=240,padL=46,padR=14,padT=16,padB=28;
+  const iw=Math.max(40,W-padL-padR),ih=H-padT-padB;
+  const pts=[{y:0,label:""}]; let cum=0;
+  data.forEach(d=>{ cum+=d.contrib; pts.push({y:cum,label:d.ticker}); });
+  const n=pts.length;
+  const ys=pts.map(p=>p.y), ymin=Math.min(0,...ys), ymax=Math.max(0,...ys);
+  const pd=(ymax-ymin)*0.14||0.01, lo=ymin-pd, hi=ymax+pd;
+  const X=i=> padL+(n<=1?iw/2:(i/(n-1))*iw);
+  const Y=v=> padT+(1-(v-lo)/(hi-lo))*ih;
+  const lp=pts.map((p,i)=>`${i?"L":"M"}${X(i).toFixed(1)},${Y(p.y).toFixed(1)}`).join(" ");
+  const area=`${lp} L${X(n-1).toFixed(1)},${Y(0).toFixed(1)} L${X(0).toFixed(1)},${Y(0).toFixed(1)} Z`;
+  const up=total>=0, col=up?th.pos:th.neg;
+  const yt=[lo,(lo+hi)/2,hi]; const every=Math.max(1,Math.ceil((n-1)/7));
+  return (
+    <div ref={ref} style={{width:"100%"}}>
+      <svg width={W} height={H} style={{display:"block",maxWidth:"100%"}}>
+        <defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={col} stopOpacity="0.32"/><stop offset="100%" stopColor={col} stopOpacity="0.02"/></linearGradient></defs>
+        {yt.map((v,k)=>(<g key={k}><line x1={padL} y1={Y(v)} x2={W-padR} y2={Y(v)} stroke={th.grid} strokeWidth="1"/><text x={padL-6} y={Y(v)+3} textAnchor="end" fontSize="10.5" fill={th.faint} className="tabular-nums">{fmtPct(v,0)}</text></g>))}
+        <line x1={padL} y1={Y(0)} x2={W-padR} y2={Y(0)} stroke={th.sub} strokeWidth="1" strokeDasharray="3 3" opacity="0.5"/>
+        <path d={area} fill="url(#cg)"/>
+        <path d={lp} fill="none" stroke={col} strokeWidth="2.4" style={th.glow?{filter:`drop-shadow(0 0 4px ${col}aa)`}:undefined}/>
+        {pts.map((p,i)=> (i>0 && (i===n-1 || i%every===0)) ? <text key={i} x={X(i)} y={H-9} textAnchor="middle" fontSize="9.5" fill={th.faint}>{p.label}</text> : null)}
+        <circle cx={X(n-1)} cy={Y(pts[n-1].y)} r="4" fill={col}/>
+        <text x={X(n-1)-7} y={Y(pts[n-1].y)-9} textAnchor="end" fontSize="12" fontWeight="700" fill={col} className="tabular-nums">{fmtPct(total)}</text>
+      </svg>
+    </div>
+  );
+}
+
+/* ----------------------------- allocation donut ------------------------- */
+function describeArc(cx,cy,rO,rI,a0,a1){
+  const pt=(r,a)=>[cx+r*Math.cos(a), cy+r*Math.sin(a)];
+  const large=(a1-a0)>Math.PI?1:0;
+  const [x0,y0]=pt(rO,a0),[x1,y1]=pt(rO,a1),[x2,y2]=pt(rI,a1),[x3,y3]=pt(rI,a0);
+  return `M${x0},${y0} A${rO},${rO} 0 ${large} 1 ${x1},${y1} L${x2},${y2} A${rI},${rI} 0 ${large} 0 ${x3},${y3} Z`;
+}
+function Donut({data,total,th}){
+  const size=200, cx=size/2, cy=size/2, rO=88, rI=56;
+  const [hi,setHi]=useState(null);
+  let a=-Math.PI/2; const segs=data.map((d,i)=>{ const frac=total>0?d.value/total:0; const a0=a,a1=a+frac*2*Math.PI; a=a1; return {...d,a0,a1,frac,i}; });
+  const focus=hi!=null?segs[hi]:null;
+  return (
+    <svg viewBox={`0 0 ${size} ${size}`} width="100%" style={{maxWidth:230,margin:"0 auto",display:"block",...(th.glow?{filter:`drop-shadow(0 0 5px ${C.cyan}44)`}:{})}}>
+      {segs.map(sg=>(<path key={sg.name} d={describeArc(cx,cy,hi===sg.i?rO+4:rO,rI,sg.a0,sg.a1)} fill={TEAM_COLOR[sg.name]}
+        opacity={hi==null||hi===sg.i?1:0.45} onMouseEnter={()=>setHi(sg.i)} onMouseLeave={()=>setHi(null)} style={{transition:"opacity .12s"}}/>))}
+      <text x={cx} y={cy-4} textAnchor="middle" fontSize="13" fontWeight="700" fill={th.text}>{focus?focus.name:"Invested"}</text>
+      <text x={cx} y={cy+15} textAnchor="middle" fontSize="12" fill={th.sub}>{focus?(100*focus.frac).toFixed(1)+"%":fmtCAD(total)}</text>
+    </svg>
+  );
+}
+
+/* ------------------------------ live bar -------------------------------- */
+function LiveBar({th,live,hasKey,onSave,onClear,onRefresh}){
+  const [val,setVal]=useState("");
+  const dot=live.status==="running"?"#F2C14E":(live.status==="done"?th.pos:(live.status==="limit"?th.neg:th.faint));
+  const stamp=live.asOf?new Date(live.asOf).toLocaleTimeString("en-CA",{hour:"numeric",minute:"2-digit"}):null;
+  return (
+    <div className="rounded-xl px-3 py-2 mb-4 flex flex-wrap items-center gap-2 text-xs" style={{background:th.panel2,border:`1px solid ${th.border}`}}>
+      <span style={{width:9,height:9,borderRadius:9,background:dot,display:"inline-block"}}/>
+      {!hasKey ? (<>
+        <span style={{color:th.sub}}>Current prices are a market snapshot.</span>
+        <input value={val} onChange={e=>setVal(e.target.value)} placeholder="Paste free Alpha Vantage key to auto-refresh" className="rounded px-2 py-1 flex-1 min-w-[180px]" style={{background:th.panel,border:`1px solid ${th.border}`,color:th.text}}/>
+        <button onClick={()=>val.trim()&&onSave(val.trim())} className="px-2.5 py-1 rounded font-semibold" style={{background:C.navy,color:"#fff",border:`1px solid ${C.sky}`}}>Go live</button>
+        <a href="https://www.alphavantage.co/support/#api-key" target="_blank" rel="noopener" style={{color:C.sky}}>Get a free key →</a>
+      </>) : (<>
+        <span style={{color:th.text,fontWeight:600}}>{live.status==="running"?`Refreshing prices… ${live.priced}/${live.total}`:live.status==="limit"?"Rate limit hit — showing last values":stamp?`Prices updated ${stamp}`:"Live"}</span>
+        {live.failed&&live.failed.length>0&&live.status!=="running"&&<span style={{color:th.faint}}>· not priced: {live.failed.join(", ")}</span>}
+        <button onClick={onRefresh} disabled={live.status==="running"} className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded font-semibold" style={{background:live.status==="running"?th.panel:C.navy,color:live.status==="running"?th.faint:"#fff",border:`1px solid ${C.sky}`}}><Ico.refresh s={12}/> {live.status==="running"?"…":"Refresh"}</button>
+        <button onClick={onClear} className="px-2 py-1 rounded" style={{color:th.sub,border:`1px solid ${th.border}`}}>Clear key</button>
+      </>)}
+    </div>
+  );
+}
+
+/* ------------------------------ trade modal ----------------------------- */
+function TradeModal({th,onClose,onSubmit}){
+  const [f,setF]=useState({action:"Buy",ticker:"",name:"",team:"TMT",country:"USA",currency:"USD",units:"",cost:"",price:""});
+  const set=(k,v)=>setF(s=>({...s,...(k==="country"?{country:v,currency:v==="USA"?"USD":"CAD"}:{[k]:v})}));
+  const inp={background:th.panel2,border:`1px solid ${th.border}`,color:th.text};
+  const F=({label,children})=>(<label className="block"><span className="text-xs block mb-1" style={{color:th.sub}}>{label}</span>{children}</label>);
+  return (
+    <div className="fixed inset-0 flex items-center justify-center p-4" style={{background:"rgba(2,5,12,0.66)",zIndex:50}} onClick={onClose}>
+      <div className="rounded-2xl p-5 w-full max-w-md" onClick={e=>e.stopPropagation()} style={{background:th.panel,border:`1px solid ${C.sky}`,...bGlow(C.sky,th.glow)}}>
+        <div className="flex items-center justify-between mb-4"><div className="text-base font-semibold">Add / Sell position</div><button onClick={onClose} style={{color:th.sub}}><Ico.x s={18}/></button></div>
+        <div className="flex gap-2 mb-3">{["Buy","Sell"].map(a=>(<button key={a} onClick={()=>set("action",a)} className="flex-1 py-2 rounded-lg text-sm font-semibold" style={{background:f.action===a?(a==="Buy"?th.pos:th.neg):th.panel2,color:f.action===a?"#06121f":th.sub,border:`1px solid ${f.action===a?(a==="Buy"?th.pos:th.neg):th.border}`}}>{a}</button>))}</div>
+        <div className="grid grid-cols-2 gap-3">
+          <F label="Ticker"><input value={f.ticker} onChange={e=>set("ticker",e.target.value)} placeholder="AAPL" className="w-full rounded-lg px-2.5 py-2 text-sm uppercase" style={inp}/></F>
+          <F label="Name"><input value={f.name} onChange={e=>set("name",e.target.value)} placeholder="Apple Inc." className="w-full rounded-lg px-2.5 py-2 text-sm" style={inp}/></F>
+          <F label="Coverage Team"><select value={f.team} onChange={e=>set("team",e.target.value)} className="w-full rounded-lg px-2.5 py-2 text-sm" style={inp}>{TEAMS.map(t=><option key={t} value={t}>{t}</option>)}</select></F>
+          <F label="Listing"><select value={f.country} onChange={e=>set("country",e.target.value)} className="w-full rounded-lg px-2.5 py-2 text-sm" style={inp}><option value="USA">USA (USD)</option><option value="Canada">Canada (CAD)</option></select></F>
+          <F label="Units"><input value={f.units} onChange={e=>set("units",e.target.value)} type="number" placeholder="0" className="w-full rounded-lg px-2.5 py-2 text-sm" style={inp}/></F>
+          <F label={`Entry price (${f.currency})`}><input value={f.cost} onChange={e=>set("cost",e.target.value)} type="number" placeholder="0.00" className="w-full rounded-lg px-2.5 py-2 text-sm" style={inp}/></F>
+          <F label={`Current price (${f.currency})`}><input value={f.price} onChange={e=>set("price",e.target.value)} type="number" placeholder="0.00" className="w-full rounded-lg px-2.5 py-2 text-sm" style={inp}/></F>
+        </div>
+        <div className="text-xs mt-3" style={{color:th.faint}}>{f.action==="Buy"?"Adds a new position (or adds units to an existing one).":"Reduces or removes the position."}</div>
+        <button onClick={()=>onSubmit(f)} className="w-full mt-4 py-2.5 rounded-lg text-sm font-semibold" style={{background:C.navy,color:"#fff",border:`1px solid ${C.sky}`,...bGlow(C.sky,th.glow)}}>{f.action==="Buy"?"Add position":"Sell position"}</button>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------- main app ------------------------------- */
+function YusifDashboard(){
+  const [dark,setDark]=useState(true);
+  const [holdings,setHoldings]=useState(SEED);
+  const [cash,setCash]=useState(INITIAL_CASH);
+  const [fxNow,setFxNow]=useState(FX_NOW);
+  const [teamFilter,setTeamFilter]=useState(null);
+  const [modal,setModal]=useState(false);
+  const [avKey,setAvKey]=useState("");
+  const [live,setLive]=useState({status:"idle",asOf:null,priced:0,total:SEED.length+1,failed:[]});
+  const th=useTheme(dark);
+  const M=useMemo(()=>compute(holdings,cash,fxNow),[holdings,cash,fxNow]);
+
+  const holdingsRef=useRef(holdings); useEffect(()=>{holdingsRef.current=holdings;},[holdings]);
+  const fxRef=useRef(fxNow); useEffect(()=>{fxRef.current=fxNow;},[fxNow]);
+  const runningRef=useRef(false);
+
+  async function runRefresh(){
+    const key=(localStorage.getItem("yusif_av_key")||"").trim();
+    if(!key){ setLive(l=>({...l,status:"idle"})); return; }
+    if(runningRef.current) return; runningRef.current=true;
+    const hs=holdingsRef.current;
+    setLive({status:"running",asOf:null,priced:0,total:hs.length+1,failed:[]});
+    const failed=[]; let done=0; let fx=fxRef.current; let limited=false;
+    try{ fx=await avFx(key); setFxNow(fx); }catch(e){ if(e.message==="limit")limited=true; failed.push("USD/CAD"); }
+    done=1; setLive(l=>({...l,priced:done}));
+    const priceMap={};
+    for(const h of hs){
+      await sleep(13000);
+      const plan=avPlan(h);
+      if(!plan){ failed.push(h.ticker); done++; setLive(l=>({...l,priced:done})); continue; }
+      try{ const raw=await avQuote(plan.sym,key); const native=plan.conv==="usd2cad"?raw*fx:raw;
+        priceMap[h.ticker]=native; setHoldings(prev=>prev.map(x=>x.ticker===h.ticker?{...x,price:native,live:true}:x));
+      }catch(e){ if(e.message==="limit")limited=true; failed.push(h.ticker); }
+      done++; setLive(l=>({...l,priced:done}));
+    }
+    const asOf=Date.now();
+    try{ localStorage.setItem("yusif_quote_cache",JSON.stringify({asOf,priceMap,fx})); }catch(e){}
+    runningRef.current=false;
+    setLive({status:limited?"limit":"done",asOf,priced:done,total:hs.length+1,failed});
+  }
+  useEffect(()=>{
+    const key=(localStorage.getItem("yusif_av_key")||"").trim(); if(key) setAvKey(key);
+    let cacheAsOf=null;
+    try{ const raw=localStorage.getItem("yusif_quote_cache"); if(raw){ const c=JSON.parse(raw);
+      if(c&&c.priceMap){ if(c.fx>0) setFxNow(c.fx);
+        setHoldings(prev=>prev.map(x=>c.priceMap[x.ticker]>0?{...x,price:c.priceMap[x.ticker],live:true}:x));
+        cacheAsOf=c.asOf; setLive(l=>({...l,status:"done",asOf:c.asOf})); } } }catch(e){}
+    if(key){ const ageMin=cacheAsOf?(Date.now()-cacheAsOf)/60000:Infinity; if(ageMin>15) runRefresh(); }
+  // eslint-disable-next-line
+  },[]);
+
+  function saveKey(k){ try{localStorage.setItem("yusif_av_key",k);}catch(e){} setAvKey(k); runRefresh(); }
+  function clearKey(){ try{localStorage.removeItem("yusif_av_key");localStorage.removeItem("yusif_quote_cache");}catch(e){}
+    setAvKey(""); setHoldings(SEED); setFxNow(FX_NOW); setLive({status:"idle",asOf:null,priced:0,total:SEED.length+1,failed:[]}); }
+
+  function applyTrade(t){
+    const units=parseFloat(t.units), price=parseFloat(t.price), cost=parseFloat(t.cost||t.price);
+    if(!t.ticker||!(units>0)||!(price>0)) return;
+    setHoldings(prev=>{ const i=prev.findIndex(h=>h.ticker===t.ticker.toUpperCase()); const next=[...prev];
+      if(t.action==="Buy"){ if(i>=0){ const h=next[i]; const tot=h.units+units; next[i]={...h,units:tot,cost:(h.cost*h.units+cost*units)/tot,price}; }
+        else next.push({ticker:t.ticker.toUpperCase(),name:t.name||t.ticker.toUpperCase(),team:t.team,country:t.country,currency:t.currency,units,cost,price,live:false}); }
+      else if(i>=0){ const h=next[i]; const u=Math.max(0,h.units-units); if(u<=1e-9) next.splice(i,1); else next[i]={...h,units:u}; }
+      return next; });
+    setModal(false);
+  }
+  function sellAll(ticker){ setHoldings(prev=>prev.filter(x=>x.ticker!==ticker)); }
+  function setField(ticker,field,v){ const p=parseFloat(v); if(!(p>0)) return; setHoldings(prev=>prev.map(h=>h.ticker===ticker?{...h,[field]:p,...(field==="price"?{live:false}:{})}:h)); }
+
+  const visible=teamFilter? M.rows.filter(r=>r.team===teamFilter): M.rows;
+  const visMV=visible.reduce((s,r)=>s+r.mv,0), visCost=visible.reduce((s,r)=>s+r.costCAD,0);
+
+  return (
+    <div style={{background:th.page,color:th.text,minHeight:"100vh"}}>
+      <div className="max-w-7xl mx-auto px-5 py-6">
+        {/* header */}
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+          <div className="flex items-center gap-3">
+            <div className="flex items-center justify-center rounded-xl font-bold" style={{width:46,height:46,background:`linear-gradient(135deg, ${C.navy}, ${C.teal})`,color:"#fff",...bGlow(C.sky,th.glow)}}>Y</div>
+            <div><div className="text-lg font-bold" style={tGlow(C.sky,th.glow)}>YUSIF</div><div className="text-xs" style={{color:th.sub}}>York University Student Investment Fund</div></div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs mr-1 hidden sm:inline-flex items-center px-2.5 py-1 rounded-full" style={{color:th.sub,background:th.panel2,border:`1px solid ${th.border}`}}>As of {TODAY.toLocaleDateString("en-CA",{day:"numeric",month:"short",year:"numeric"})} · W'26 review</span>
+            <button onClick={()=>setModal(true)} className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold" style={{background:C.navy,color:"#fff",border:`1px solid ${C.sky}`,...bGlow(C.sky,th.glow)}}><Ico.plus s={15}/> Add / Sell</button>
+            <button onClick={()=>setDark(d=>!d)} className="p-2 rounded-lg" style={{background:th.panel,border:`1px solid ${th.border}`,color:th.text}}>{dark?<Ico.sun s={16}/>:<Ico.moon s={16}/>}</button>
+          </div>
+        </div>
+
+        <LiveBar th={th} live={live} hasKey={!!avKey} onSave={saveKey} onClear={clearKey} onRefresh={runRefresh}/>
+
+        {/* KPIs */}
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-5">
+          <Kpi th={th} icon={<Ico.wallet s={15}/>} label="Total AUM" accent={C.sky} value={fmtCAD(M.aum)} sub={`${fmtCAD(M.investedMV)} invested`}/>
+          <Kpi th={th} icon={<Ico.coins s={15}/>} label="Cost Basis" accent={C.iris} value={fmtCAD(M.investedCost)} sub="at entry"/>
+          <Kpi th={th} icon={M.totalPL>=0?<Ico.upRight s={15}/>:<Ico.downRight s={15}/>} label="Unrealized P/L" accent={C.cyan} value={fmtCAD(M.totalPL)} sub="vs cost basis" pos={M.totalPL>=0} colorBySign/>
+          <Kpi th={th} icon={<Ico.target s={15}/>} label="Total Return" accent={C.cyan} value={fmtPct(M.totalRet)} sub="since entry" pos={M.totalRet>=0} colorBySign big/>
+          <Kpi th={th} icon={<Ico.coins s={15}/>} label="Cash" accent={C.sky} value={fmtCAD(M.cash)} sub={`${(100*M.cashPct).toFixed(1)}% of AUM · est.`}/>
+        </div>
+
+        {/* attribution curve (real, cost-basis) */}
+        <Panel th={th} className="mb-5">
+          <div className="flex items-start justify-between mb-1 px-1 gap-3">
+            <div>
+              <div className="text-sm font-semibold">Return Attribution <span style={{color:th.faint}}>· how the {fmtPct(M.totalRet)} total return is built</span></div>
+              <div className="text-xs" style={{color:th.sub}}>Cumulative contribution to return, best position to worst (real cost-basis P/L · not a time axis)</div>
+            </div>
+            <div className="text-right">
+              <div className="text-xs" style={{color:th.faint}}>Unrealized P/L</div>
+              <div className="text-xl font-bold tabular-nums" style={{color:M.totalPL>=0?th.pos:th.neg}}>{fmtCAD(M.totalPL)}</div>
+            </div>
+          </div>
+          <CumContribLine rows={M.rows} total={M.totalRet} th={th}/>
+        </Panel>
+
+        {/* returns + attribution */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-5">
+          <Panel th={th} className="lg:col-span-2">
+            <div className="text-sm font-semibold mb-1">Return by Position <span style={{color:th.faint}}>· current ÷ entry − 1 (local)</span></div>
+            <div className="text-xs mb-2" style={{color:th.sub}}>Realized vs. your trade-log entry price — winners to losers.</div>
+            <ReturnsBar rows={M.rows} th={th}/>
+          </Panel>
+          <Panel th={th}>
+            <div className="text-sm font-semibold mb-2 flex items-center gap-2"><span style={{color:th.pos}}><Ico.upRight s={15}/></span> Top Contributors</div>
+            {M.contributors.map(r=>(<div key={r.ticker} className="flex items-center justify-between py-1" style={{borderBottom:`1px solid ${th.border}`}}>
+              <span className="text-sm font-semibold">{r.ticker} <span className="text-xs" style={{color:th.faint}}>{r.team}</span></span>
+              <span className="text-sm font-semibold tabular-nums" style={{color:th.pos}}>{fmtPct(r.ret)}</span></div>))}
+            <div className="text-sm font-semibold mb-2 mt-3 flex items-center gap-2"><span style={{color:th.neg}}><Ico.downRight s={15}/></span> Top Detractors</div>
+            {M.detractors.map(r=>(<div key={r.ticker} className="flex items-center justify-between py-1" style={{borderBottom:`1px solid ${th.border}`}}>
+              <span className="text-sm font-semibold">{r.ticker} <span className="text-xs" style={{color:th.faint}}>{r.team}</span></span>
+              <span className="text-sm font-semibold tabular-nums" style={{color:th.neg}}>{fmtPct(r.ret)}</span></div>))}
+          </Panel>
+        </div>
+
+        {/* allocation + teams */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-5">
+          <Panel th={th}>
+            <div className="text-sm font-semibold mb-1 flex items-center gap-2"><span style={{color:C.cyan}}><Ico.layers s={15}/></span> Sector Allocation</div>
+            <div className="text-xs mb-2" style={{color:th.sub}}>By coverage team · % of invested</div>
+            <Donut data={M.donut} total={M.investedMV} th={th}/>
+            <div className="grid grid-cols-2 gap-1.5 mt-2">{M.donut.map(d=>(<div key={d.name} className="flex items-center gap-1.5 text-xs"><span style={{width:9,height:9,borderRadius:3,background:TEAM_COLOR[d.name],display:"inline-block"}}/><span style={{color:th.sub}}>{d.name}</span><span className="ml-auto font-semibold">{(100*d.value/M.investedMV).toFixed(1)}%</span></div>))}</div>
+          </Panel>
+          <Panel th={th} className="lg:col-span-2">
+            <div className="flex items-center justify-between mb-2"><div className="text-sm font-semibold">Coverage Team Performance</div>
+              {teamFilter && <button onClick={()=>setTeamFilter(null)} className="text-xs px-2 py-1 rounded-md" style={{color:th.sub,border:`1px solid ${th.border}`}}>Clear · {teamFilter} ✕</button>}</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {M.teamRows.map(t=>(
+                <button key={t.team} onClick={()=>setTeamFilter(f=>f===t.team?null:t.team)} className="text-left rounded-xl p-3" style={{background:th.panel2,border:`1px solid ${teamFilter===t.team?C.sky:th.border}`}}>
+                  <div className="flex items-center justify-between"><div className="flex items-center gap-2"><span style={{width:10,height:10,borderRadius:3,background:TEAM_COLOR[t.team],display:"inline-block"}}/><span className="text-sm font-semibold">{t.team}</span></div><span className="text-xs" style={{color:th.faint}}>{t.n} names</span></div>
+                  <div className="flex items-end justify-between mt-1.5">
+                    <div><div className="text-xs" style={{color:th.faint}}>Return</div><div className="text-lg font-bold tabular-nums" style={{color:t.ret>=0?th.pos:th.neg}}>{fmtPct(t.ret)}</div></div>
+                    <div className="text-right"><div className="text-xs" style={{color:th.faint}}>Weight</div><div className="text-sm font-semibold tabular-nums">{(100*t.weight).toFixed(1)}%</div></div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </Panel>
+        </div>
+
+        {/* holdings */}
+        <Panel th={th} className="mb-5" pad={false}>
+          <div className="flex items-center justify-between px-4 pt-4 pb-2 flex-wrap gap-2">
+            <div className="text-sm font-semibold">Holdings {teamFilter && <span style={{color:TEAM_COLOR[teamFilter]}}>· {teamFilter}</span>}</div>
+            <div className="text-xs" style={{color:th.faint}}>{visible.length} positions · entry & current are editable (click a price)</div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm" style={{borderCollapse:"collapse"}}>
+              <thead><tr className="text-xs" style={{color:th.faint}}><Th left>Ticker</Th><Th left>Name</Th><Th>Team</Th><Th>Entry</Th><Th>Current</Th><Th>Units</Th><Th>Mkt Value</Th><Th>Weight</Th><Th>Return</Th><Th></Th></tr></thead>
+              <tbody>
+                {visible.map((r,i)=>(
+                  <tr key={r.ticker} style={{borderTop:`1px solid ${th.border}`,background:(i%2&&dark)?"rgba(255,255,255,0.012)":"transparent"}}>
+                    <td className="px-4 py-2.5 font-semibold" style={{color:C.sky}}><span className="inline-flex items-center gap-1.5"><span style={{width:6,height:6,borderRadius:2,background:TEAM_COLOR[r.team],display:"inline-block"}}/>{r.ticker}{r.flag&&<span title={r.flag} style={{color:"#F2C14E"}}><Ico.flag s={11}/></span>}</span></td>
+                    <td className="px-2 py-2.5" style={{color:th.text}}>{r.name}<span className="ml-1 text-xs" style={{color:th.faint}}>{r.country==="USA"?"US":"CA"}</span></td>
+                    <td className="px-2 py-2.5 text-center"><Tag color={TEAM_COLOR[r.team]}>{r.team}</Tag></td>
+                    <td className="px-2 py-2.5 text-right"><NumEdit val={r.cost} ccy={r.currency} th={th} faint onSet={v=>setField(r.ticker,"cost",v)}/></td>
+                    <td className="px-2 py-2.5 text-right"><NumEdit val={r.price} ccy={r.currency} th={th} onSet={v=>setField(r.ticker,"price",v)}/></td>
+                    <td className="px-2 py-2.5 text-right tabular-nums" style={{color:th.sub}}>{fmtNum(r.units, r.units%1?2:0)}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums font-medium">{fmtCAD(r.mv)}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{(100*r.weight).toFixed(1)}%</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums font-semibold" style={{color:r.ret>=0?th.pos:th.neg}}><span className="inline-flex items-center gap-1 justify-end">{r.ret>=0?<Ico.up s={13}/>:<Ico.down s={13}/>}{fmtPct(r.ret)}</span></td>
+                    <td className="px-3 py-2.5 text-right"><button onClick={()=>sellAll(r.ticker)} title="Remove position" className="p-1 rounded" style={{color:th.faint}}><Ico.trash s={14}/></button></td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr className="font-semibold" style={{borderTop:`2px solid ${th.border}`}}>
+                <td className="px-4 py-2.5" colSpan={6}>Invested {teamFilter?`· ${teamFilter}`:""}</td>
+                <td className="px-2 py-2.5 text-right tabular-nums">{fmtCAD(visMV)}</td>
+                <td className="px-2 py-2.5 text-right tabular-nums">{(100*(M.investedMV>0?visMV/M.investedMV:0)).toFixed(1)}%</td>
+                <td className="px-2 py-2.5 text-right tabular-nums" style={{color:(visMV-visCost)>=0?th.pos:th.neg}}>{fmtPct(visCost>0?visMV/visCost-1:0)}</td><td></td></tr></tfoot>
+            </table>
+          </div>
+          <div className="px-4 py-2 text-xs flex flex-wrap gap-x-4 gap-y-1" style={{color:th.faint,borderTop:`1px solid ${th.border}`}}>
+            <span>Invested: <span className="font-semibold" style={{color:th.sub}}>{fmtCAD(M.investedMV)}</span></span>
+            <span>Cost basis: <span className="font-semibold" style={{color:th.sub}}>{fmtCAD(M.investedCost)}</span></span>
+            <span>Total return: <span className="font-semibold" style={{color:M.totalRet>=0?th.pos:th.neg}}>{fmtPct(M.totalRet)}</span></span>
+            <span>USD/CAD: <span className="font-semibold" style={{color:th.sub}}>{fmtNum(fxNow,4)}</span></span>
+          </div>
+        </Panel>
+
+        <div className="text-xs leading-relaxed" style={{color:th.faint}}>
+          Returns are <b>current price ÷ entry price − 1</b> in local currency; portfolio &amp; team returns are value-weighted. Entry prices are your trade-log purchase prices (editable — click any figure). Holdings/units reconcile to the Dec-31 Investments Tracker + W'26 Trade Order (SGR.UN / MEDP / NKE exited; SCHW / SLM / ULTA trimmed; OTIS / V / HD / TD / ABT initiated; PGR added). Current prices are a live market snapshot (FMP + quotes); add a free Alpha Vantage key to auto-refresh. CSU current price and the ~$73.9K cash figure are flagged for you to confirm. Not investment advice.
+        </div>
+      </div>
+      {modal && <TradeModal th={th} onClose={()=>setModal(false)} onSubmit={applyTrade}/>}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<YusifDashboard/>);
+</script>
+</body>
+</html>
